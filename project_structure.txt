@@ -1,0 +1,121 @@
+PROJECT STRUCTURE — MNIST Digit Recognizer with Drawing UI
+===========================================================
+
+1. FILE TREE
+------------
+
+.
+├── app.py                 # Tkinter GUI + submit handler
+├── train.py               # MNIST training script (run once)
+├── inference.py           # Preprocessing + model inference
+├── model.py               # CNN architecture definition
+├── requirements.txt       # Python dependencies
+├── README.md              # User-facing docs
+├── LICENSE                # MIT
+├── CLAUDE.md              # Instructions for AI assistants
+├── project_structure.txt  # This file
+└── .gitignore             # Ignored files
+
+Generated at runtime, not committed:
+  data/                    # MNIST dataset downloaded by torchvision
+  model.pth                # Trained model weights (created by train.py)
+
+
+2. FILE NOTES
+-------------
+
+NOTE ON COMMENTING STYLE: each .py file opens with a large header docstring
+("WHAT THIS FILE DOES", "WHERE THIS FITS", a data/flow diagram, and "KEY
+PYTORCH IDEAS"), and the PyTorch-specific lines are commented in depth for a
+beginner audience. Keep this style when editing — explain the non-obvious
+PyTorch behaviour, not trivial Python.
+
+model.py
+  Defines DigitCNN, an nn.Module subclass. Architecture: Conv2d(1->32, k=3),
+  Conv2d(32->64, k=3), MaxPool2d(2), Dropout(0.25), flatten, Linear(9216->128),
+  Dropout(0.5), Linear(128->10). forward() returns raw logits (shape
+  [batch, 10]) -- not probabilities -- because CrossEntropyLoss expects logits
+  and inference applies its own softmax. The 9216 figure comes from the conv
+  stack reducing 28x28 -> 12x12 with 64 channels (64 * 12 * 12).
+
+train.py
+  One-time training script. Downloads MNIST into ./data/, builds train/test
+  transforms (train adds RandomAffine augmentation; test is normalization
+  only), trains DigitCNN for 5 epochs with Adam (lr=1e-3) and CrossEntropyLoss,
+  prints per-epoch loss and test accuracy, and saves model.state_dict() to
+  model.pth. Exports: build_transforms, train_one_epoch, evaluate, main.
+  Defines the canonical MNIST_MEAN/MNIST_STD constants.
+
+inference.py
+  The preprocessing + inference module. load_model() loads model.pth in eval
+  mode. preprocess() converts an arbitrary PIL drawing into a normalized
+  [1, 1, 28, 28] tensor: auto-invert if dark-on-light, crop to the digit's
+  bounding box, resize keeping aspect ratio so the larger side is 20px, paste
+  centered into a 28x28 frame, shift so the center of mass is centered, scale
+  to [0,1], normalize with MNIST stats. predict() runs the model under
+  torch.no_grad() and returns (digit, list-of-10-confidences via softmax).
+  Blank input is handled gracefully (zero tensor, no crash).
+
+app.py
+  The Tkinter desktop app. DigitRecognizerApp builds a 280x280 black canvas,
+  Submit/Clear buttons, a large prediction label, and a per-digit confidence
+  breakdown. Key decision: a parallel PIL.Image is kept and every stroke is
+  drawn onto both the visible canvas AND the PIL image, so the model sees an
+  exact copy of the drawing without needing to screenshot the canvas. Strokes
+  are drawn as connected lines with rounded caps to avoid gaps. main() checks
+  that model.pth exists and exits with a clear message if not.
+
+
+3. RULES
+--------
+
+- model.pth is never committed; the user must run train.py first.
+- Preprocessing in inference.py must mirror MNIST's normalization
+  (mean=0.1307, std=0.3081). The constants are duplicated in train.py and
+  inference.py and must stay in sync.
+- Canvas stroke width must stay thick enough (~15-20px on the 280x280 canvas)
+  to survive downscaling to 28x28. Current value: 18px.
+- All numeric tensors flowing into the model must have shape [1, 1, 28, 28]
+  and dtype float32.
+- No web frameworks, no extra GUI libraries beyond Tkinter (built into Python).
+
+
+4. KEY DESIGN DECISIONS
+-----------------------
+
+- Tkinter for the GUI: it ships with Python, so there are zero extra GUI
+  dependencies and the app is genuinely standalone.
+- A small CNN (2 conv + 2 FC layers): MNIST is an easy dataset. This tiny
+  architecture hits ~99% test accuracy in a few minutes on a CPU; a bigger
+  model would be slower with no real accuracy gain.
+- Weights saved to a .pth file: this cleanly separates one-time, slow training
+  from fast, repeated inference. app.py just loads the file -- no retraining.
+- MNIST-style preprocessing (color inversion, bounding-box crop, resize to a
+  20x20 box inside 28x28, center-of-mass recentering): MNIST has a very
+  specific format, and feeding the model anything else is the #1 cause of
+  misclassified hand-drawn digits. The pipeline reshapes the drawing to match
+  the training distribution.
+- Training-time data augmentation (RandomAffine: small rotations, shifts,
+  scaling): mouse-drawn digits are wobbly and inconsistently placed.
+  Augmentation teaches the model to tolerate that variation.
+- Softmax-based confidence display for all 10 digits: showing the full
+  probability distribution -- not just the winner -- lets the user see when
+  the model is unsure or torn between two similar digits (e.g. 4 vs 9).
+
+
+5. IMPORTANT THINGS TO NOTE
+---------------------------
+
+- Tkinter draws in window coordinates and a Canvas cannot be read back as
+  pixels directly. Instead of exporting via PostScript, app.py maintains a
+  parallel PIL.Image and draws every stroke onto both surfaces. The PIL image
+  is what inference sees.
+- MNIST is a white digit on a black background. Our canvas already draws
+  white-on-black, so no inversion is needed; inference.py still auto-inverts
+  if it detects a black-on-white image (bright corners).
+- The model is deterministic in eval mode, but training is not -- different
+  train.py runs produce different weights (and slightly different accuracy).
+- Never use model.train() during inference. Always model.eval() +
+  torch.no_grad(), so dropout is disabled and no gradients are tracked.
+- If accuracy on the user's drawings feels bad, the fix is almost always in
+  the preprocessing pipeline, not in retraining the model.
